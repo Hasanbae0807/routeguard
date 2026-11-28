@@ -1,0 +1,3 @@
+# Core demo: Python 3.10+ standard library only — nothing to install.
+# Only needed when running against a real Kafka / Condense workspace:
+kafka-python>=2.0

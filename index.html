@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RouteGuard — Live Fleet Safety &amp; Geofence Alerts</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#0b1220; color:#e6edf3; }
+  header { padding:12px 18px; background:#111a2e; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:19px; margin:0; }
+  header .sub { color:#8b98b8; font-size:13px; }
+  header .stat { margin-left:auto; color:#8b98b8; font-size:13px; }
+  main { display:grid; grid-template-columns: 1fr 360px; gap:12px; padding:12px; }
+  canvas { width:100%; background:#0e1626; border:1px solid #22314f; border-radius:8px; }
+  .panel { background:#111a2e; border:1px solid #22314f; border-radius:8px; padding:10px 12px; }
+  .panel h2 { font-size:14px; margin:2px 0 8px; color:#aebadd; }
+  #alerts { list-style:none; margin:0; padding:0; max-height:300px; overflow:auto; }
+  #alerts li { padding:6px 8px; margin-bottom:6px; border-radius:6px; font-size:12.5px; background:#0e1626; border-left:4px solid #666; }
+  #alerts li.high { border-left-color:#f85149; }
+  #alerts li.medium { border-left-color:#d29922; }
+  #alerts li.low { border-left-color:#58a6ff; }
+  #alerts .t { color:#8b98b8; font-size:11px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  td, th { padding:4px 6px; border-bottom:1px solid #22314f; text-align:left; }
+  .score { font-weight:700; }
+  .ok { color:#3fb950; } .warning { color:#d29922; } .critical { color:#f85149; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛡️ RouteGuard</h1>
+  <span class="sub">Real-time geofence · route deviation · driver safety — Tangerang–Jakarta fleet, streamed via Condense</span>
+  <span class="stat" id="stats">connecting…</span>
+</header>
+<main>
+  <canvas id="map" width="900" height="640"></canvas>
+  <div>
+    <div class="panel">
+      <h2>🚨 Live alerts</h2>
+      <ul id="alerts"><li class="t">waiting for events…</li></ul>
+    </div>
+    <div class="panel" style="margin-top:12px">
+      <h2>🚚 Fleet</h2>
+      <table><thead><tr><th>Vehicle</th><th>Driver</th><th>km/h</th><th>Score</th><th>Status</th></tr></thead>
+      <tbody id="fleet"></tbody></table>
+    </div>
+  </div>
+</main>
+<script>
+const BOUNDS = { latMin:-6.30, latMax:-6.03, lonMin:106.44, lonMax:106.83 };
+const cv = document.getElementById('map'), ctx = cv.getContext('2d');
+let state = null;
+const alertList = document.getElementById('alerts');
+let firstAlert = true;
+
+function xy(lat, lon) {
+  const x = (lon - BOUNDS.lonMin) / (BOUNDS.lonMax - BOUNDS.lonMin) * cv.width;
+  const y = (1 - (lat - BOUNDS.latMin) / (BOUNDS.latMax - BOUNDS.latMin)) * cv.height;
+  return [x, y];
+}
+function poly(points, close) {
+  ctx.beginPath();
+  points.forEach((p, i) => { const [x, y] = xy(p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  if (close) ctx.closePath();
+}
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  // grid
+  ctx.strokeStyle = '#182540'; ctx.lineWidth = 1;
+  for (let i = 1; i < 8; i++) {
+    ctx.beginPath(); ctx.moveTo(cv.width * i / 8, 0); ctx.lineTo(cv.width * i / 8, cv.height); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, cv.height * i / 8); ctx.lineTo(cv.width, cv.height * i / 8); ctx.stroke();
+  }
+  if (!state) return;
+  // geofence
+  poly(state.geofence, true);
+  ctx.fillStyle = 'rgba(63,185,80,0.07)'; ctx.fill();
+  ctx.strokeStyle = '#3fb950'; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = '#3fb950'; ctx.font = '12px system-ui';
+  const [gx, gy] = xy(state.geofence[3][0], state.geofence[3][1]);
+  ctx.fillText('OPERATING GEOFENCE', gx + 6, gy - 6);
+  // routes
+  const colors = { 'R-A':'#58a6ff', 'R-B':'#bc8cff', 'R-C':'#ffa657', 'R-D':'#79c0ff' };
+  for (const [rid, pts] of Object.entries(state.routes)) {
+    poly(pts, false); ctx.strokeStyle = colors[rid] || '#888'; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.lineWidth = 1;
+  // vehicles
+  for (const v of Object.values(state.vehicles)) {
+    const [x, y] = xy(v.lat, v.lon);
+    ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.fillStyle = v.status === 'critical' ? '#f85149' : v.status === 'warning' ? '#d29922' : '#3fb950';
+    ctx.fill(); ctx.strokeStyle = '#0b1220'; ctx.stroke();
+    ctx.fillStyle = '#e6edf3'; ctx.font = 'bold 11px system-ui';
+    ctx.fillText(v.vehicle_id, x + 10, y + 4);
+  }
+}
+function fmtTime(ts) { return new Date(ts * 1000).toLocaleTimeString(); }
+function addAlert(a) {
+  if (firstAlert) { alertList.innerHTML = ''; firstAlert = false; }
+  const li = document.createElement('li');
+  li.className = a.severity;
+  li.innerHTML = '<div>' + a.message + '</div><div class="t">' + a.type + ' · ' + fmtTime(a.ts) + '</div>';
+  alertList.prepend(li);
+  while (alertList.children.length > 30) alertList.lastChild.remove();
+}
+function renderFleet() {
+  const tb = document.getElementById('fleet');
+  tb.innerHTML = '';
+  for (const v of Object.values(state.vehicles)) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + v.vehicle_id + '</td><td>' + (v.driver || '') + '</td><td>' +
+      v.speed_kmh.toFixed(0) + '</td><td class="score ' + v.status + '">' +
+      v.safety_score.toFixed(0) + '</td><td class="' + v.status + '">' + v.status.toUpperCase() + '</td>';
+    tb.appendChild(tr);
+  }
+  const s = state.stats || {};
+  document.getElementById('stats').textContent =
+    'events: ' + (s.clean || 0) + ' clean · ' + (s.dlq || 0) + ' DLQ · ' + (s.alerts || 0) + ' alerts routed';
+}
+const es = new EventSource('/api/stream');
+es.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.kind === 'state') { state = msg.data; draw(); renderFleet(); }
+  if (msg.kind === 'alert') addAlert(msg.data);
+};
+setInterval(draw, 1000);
+</script>
+</body>
+</html>
